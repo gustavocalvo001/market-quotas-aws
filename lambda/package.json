@@ -1,0 +1,16 @@
+{
+  "name": "market-quotes-lambda",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc",
+    "test": "node --test \"test/*.test.ts\"",
+    "build": "node build.mjs"
+  },
+  "devDependencies": {
+    "@aws-sdk/client-ssm": "^3.1181.0",
+    "@types/node": "^22.20.7",
+    "esbuild": "^0.28.2",
+    "typescript": "^7.0.2"
+  }
+}

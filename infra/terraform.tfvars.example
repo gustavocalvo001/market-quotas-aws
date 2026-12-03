@@ -1,0 +1,2 @@
+# Copie para terraform.tfvars (ignorado pelo Git) e preencha.
+alarm_email = "seu-email@example.com"

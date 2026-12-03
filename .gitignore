@@ -1,0 +1,21 @@
+# Terraform (o state fica só local)
+.terraform/
+*.tfstate*
+*.tfvars
+*.tfplan
+tfplan
+infra/build/
+crash.log
+
+# Segredos
+.env
+.env.*
+
+# Node
+node_modules/
+dist/
+
+# Saída do aws lambda invoke
+response.json
+
+.vscode/
