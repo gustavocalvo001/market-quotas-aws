@@ -1,4 +1,5 @@
-import { fetchJson } from '../http.ts';
+import { fetchJson, HttpError } from '../http.ts';
+import { log } from '../logger.ts';
 import type { Quote } from '../types.ts';
 import { parsePrice } from '../validate.ts';
 
@@ -49,6 +50,15 @@ export function parseCdi(body: unknown): Quote {
   };
 }
 
-export async function fetchCdi(): Promise<Quote> {
-  return parseCdi(await fetchJson(URL_CDI));
+/** Devolve null quando o Banco Central responde 304: não há dado novo. */
+export async function fetchCdi(): Promise<Quote | null> {
+  try {
+    return parseCdi(await fetchJson(URL_CDI));
+  } catch (error) {
+    if (error instanceof HttpError && error.status === 304) {
+      log('info', 'cdi_not_modified');
+      return null;
+    }
+    throw error;
+  }
 }

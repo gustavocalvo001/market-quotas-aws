@@ -6,6 +6,11 @@ locals {
   supabase_url_param = "/market-quotes/supabase-url"
   supabase_key_param = "/market-quotes/supabase-service-role-key"
   awesomeapi_param   = "/market-quotes/awesomeapi-token"
+
+  telegram_token_param = "/market-quotes/telegram-bot-token"
+  telegram_chat_param  = "/market-quotes/telegram-chat-id"
+  report_user_param    = "/market-quotes/report-user-id"
+  alert_rules_param    = "/market-quotes/alert-rules"
 }
 
 data "aws_caller_identity" "current" {}
@@ -32,13 +37,17 @@ resource "aws_lambda_function" "collector" {
   runtime          = "nodejs22.x"
   architectures    = ["arm64"]
   memory_size      = 256
-  timeout          = 15
+  timeout          = 60
 
   environment {
     variables = {
       SUPABASE_URL_PARAM     = local.supabase_url_param
       SUPABASE_KEY_PARAM     = local.supabase_key_param
       AWESOMEAPI_TOKEN_PARAM = local.awesomeapi_param
+      TELEGRAM_TOKEN_PARAM   = local.telegram_token_param
+      TELEGRAM_CHAT_PARAM    = local.telegram_chat_param
+      REPORT_USER_PARAM      = local.report_user_param
+      ALERT_RULES_PARAM      = local.alert_rules_param
     }
   }
 

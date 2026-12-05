@@ -43,6 +43,41 @@ export function getConfig(): Promise<Config> {
   return cached;
 }
 
+/** Guarda o resultado entre invocações. Uma falha não fica em cache. */
+function remember<T>(load: () => Promise<T>): () => Promise<T> {
+  let value: Promise<T> | undefined;
+  return () => {
+    value ??= load().catch((error: unknown) => {
+      value = undefined;
+      throw error;
+    });
+    return value;
+  };
+}
+
+const readByEnv = async (variable: string): Promise<string> =>
+  readParameter(requiredEnv(variable), AbortSignal.timeout(HTTP_TIMEOUT_MS));
+
+export const getTelegramCredentials = remember(async () => {
+  const [token, chatId] = await Promise.all([
+    readByEnv('TELEGRAM_TOKEN_PARAM'),
+    readByEnv('TELEGRAM_CHAT_PARAM'),
+  ]);
+  return { token, chatId };
+});
+
+export const getReportUserId = remember(async () => {
+  const userId = await readByEnv('REPORT_USER_PARAM');
+  // Vai para a query do Supabase: só aceita um UUID.
+  if (!/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(userId)) {
+    throw new Error('report-user-id não é um UUID');
+  }
+  return userId;
+});
+
+/** Sem cache: uma mudança nas regras vale já na próxima execução. */
+export const readAlertRules = (): Promise<string> => readByEnv('ALERT_RULES_PARAM');
+
 let cachedToken: Promise<string> | undefined;
 
 /**

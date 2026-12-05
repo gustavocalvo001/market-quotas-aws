@@ -4,7 +4,7 @@ import type { Quote } from './types.ts';
 
 const CHECK_TIMEOUT_MS = 2500;
 
-async function request(
+export async function request(
   config: Config,
   path: string,
   init: RequestInit & { headers?: Record<string, string> },

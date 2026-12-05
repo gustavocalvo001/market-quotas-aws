@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { collect } from '../src/collect.ts';
 import { parseBinance } from '../src/sources/binance.ts';
-import { parseCdi, previousWeekday, shouldFetchCdi } from '../src/sources/cdi.ts';
+import { fetchCdi, parseCdi, previousWeekday, shouldFetchCdi } from '../src/sources/cdi.ts';
 import { fetchUsdBrl, parseUsdBrl } from '../src/sources/usdBrl.ts';
 import type { Quote } from '../src/types.ts';
 import { parsePrice } from '../src/validate.ts';
@@ -94,6 +94,19 @@ describe('regra do CDI', () => {
 
   it('busca quando falta o dia útil anterior', () => {
     assert.equal(shouldFetchCdi(friday, new Date('2026-12-01T12:00:00Z')), true);
+  });
+});
+
+describe('CDI com HTTP 304', () => {
+  it('é "sem dado novo": a fonte é pulada e a execução não falha', async (t) => {
+    t.mock.method(globalThis, 'fetch', async () => new Response(null, { status: 304 }));
+    const summary = await collect([{ name: 'CDI', fetch: fetchCdi }], async () => []);
+    assert.equal(summary.collected, 0);
+  });
+
+  it('outros erros HTTP continuam sendo falha', async (t) => {
+    t.mock.method(globalThis, 'fetch', async () => new Response('erro', { status: 500 }));
+    await assert.rejects(collect([{ name: 'CDI', fetch: fetchCdi }], async () => []), /Falha nas fontes: CDI/);
   });
 });
 

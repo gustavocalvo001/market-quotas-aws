@@ -36,6 +36,10 @@ data "aws_iam_policy_document" "lambda" {
       "${local.ssm_arn_prefix}${local.supabase_url_param}",
       "${local.ssm_arn_prefix}${local.supabase_key_param}",
       "${local.ssm_arn_prefix}${local.awesomeapi_param}",
+      "${local.ssm_arn_prefix}${local.telegram_token_param}",
+      "${local.ssm_arn_prefix}${local.telegram_chat_param}",
+      "${local.ssm_arn_prefix}${local.report_user_param}",
+      "${local.ssm_arn_prefix}${local.alert_rules_param}",
     ]
   }
 }
