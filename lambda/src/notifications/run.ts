@@ -1,7 +1,7 @@
 // Orquestra alertas e relatórios. Nada aqui lança erro: a coleta é o principal.
 import { errorMessage, log } from '../logger.ts';
 import type { Quote } from '../types.ts';
-import { parseAlertRules, runAlerts } from './alerts.ts';
+import { parsePriceAlerts, runAlerts } from './alerts.ts';
 import { logNotificationError } from './log.ts';
 import { buildReport, dueReports, type Report } from './reports.ts';
 import type { Store } from './store.ts';
@@ -10,21 +10,22 @@ import { addDays, localTime, previousMonth } from './time.ts';
 export interface Dependencies {
   store: () => Promise<Store>;
   send: (text: string) => Promise<void>;
-  readAlertRules: () => Promise<string>;
   readReportUserId: () => Promise<string>;
 }
 
-async function alerts(saved: Quote[], now: Date, deps: Dependencies): Promise<void> {
-  if (!saved.some((quote) => quote.asset !== 'CDI')) return;
+async function alerts(saved: Quote[], deps: Dependencies): Promise<void> {
+  if (!saved.some((quote) => quote.asset === 'USD' || quote.asset === 'BTC')) return;
+  let store: Store;
   let parsed;
   try {
-    parsed = parseAlertRules(await deps.readAlertRules());
+    store = await deps.store();
+    parsed = parsePriceAlerts(await store.activeAlerts(await deps.readReportUserId()));
   } catch (error) {
-    logNotificationError('alert_rules_unavailable', {}, error);
+    logNotificationError('price_alerts_unavailable', {}, error);
     return;
   }
-  if (parsed.problems.length > 0) log('warn', 'alert_rules_ignored', { problems: parsed.problems });
-  await runAlerts(saved, parsed.rules, await deps.store(), deps.send, now);
+  log('info', 'price_alerts_loaded', { active: parsed.alerts.length, ignored: parsed.ignored });
+  await runAlerts(saved, parsed.alerts, store, deps.send);
 }
 
 async function scheduledReport(report: Report, deps: Dependencies): Promise<void> {
@@ -41,7 +42,7 @@ async function scheduledReport(report: Report, deps: Dependencies): Promise<void
 }
 
 export async function runNotifications(saved: Quote[], now: Date, deps: Dependencies): Promise<void> {
-  const tasks = [alerts(saved, now, deps), ...dueReports(now).map((report) => scheduledReport(report, deps))];
+  const tasks = [alerts(saved, deps), ...dueReports(now).map((report) => scheduledReport(report, deps))];
   for (const result of await Promise.allSettled(tasks)) {
     if (result.status === 'rejected') logNotificationError('notifications_failed', {}, result.reason);
   }

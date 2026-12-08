@@ -1,11 +1,5 @@
 import { collect, type Summary } from './collect.ts';
-import {
-  getAwesomeApiToken,
-  getConfig,
-  getReportUserId,
-  getTelegramCredentials,
-  readAlertRules,
-} from './config.ts';
+import { getAwesomeApiToken, getConfig, getReportUserId, getTelegramCredentials } from './config.ts';
 import { errorMessage, log } from './logger.ts';
 import { parseCommand, runCommand, runNotifications, withDeadline, type Dependencies } from './notifications/run.ts';
 import { createStore } from './notifications/store.ts';
@@ -22,7 +16,6 @@ const SHUTDOWN_MARGIN_MS = 3000;
 const notifications: Dependencies = {
   store: async () => createStore(await getConfig()),
   send: async (text) => sendTelegram(await getTelegramCredentials(), text),
-  readAlertRules,
   readReportUserId: getReportUserId,
 };
 

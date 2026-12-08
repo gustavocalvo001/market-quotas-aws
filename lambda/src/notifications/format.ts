@@ -26,7 +26,7 @@ export function signedPercent(value: number): string {
   return `${sign}${percent(rounded)}`;
 }
 
-export function percent(value: number): string {
+function percent(value: number): string {
   return `${number(Math.abs(value), 1, 1)}%`;
 }
 
@@ -40,11 +40,20 @@ export function dateBr(date: string): string {
   return `${day}/${month}/${year}`;
 }
 
-/** Instante → "DD/MM às HH:MM" no horário de São Paulo. */
-export function dateTimeBr(iso: string): string {
-  const { date, hour, minute } = localTime(new Date(iso));
+/** Instante → "HH:MM" no horário de São Paulo. */
+export function timeBr(iso: string): string {
+  const { hour, minute } = localTime(new Date(iso));
   const pad = (n: number) => String(n).padStart(2, '0');
-  return `${dateBr(date).slice(0, 5)} às ${pad(hour)}:${pad(minute)}`;
+  return `${pad(hour)}:${pad(minute)}`;
+}
+
+const WEEKDAYS = ['dom', 'seg', 'ter', 'qua', 'qui', 'sex', 'sáb'];
+
+/** Instante → "sex, 04/12" no horário de São Paulo. */
+export function weekdayBr(iso: string): string {
+  const { date } = localTime(new Date(iso));
+  const weekday = WEEKDAYS[new Date(`${date}T12:00:00Z`).getUTCDay()];
+  return `${weekday}, ${dateBr(date).slice(0, 5)}`;
 }
 
 const MONTHS = [

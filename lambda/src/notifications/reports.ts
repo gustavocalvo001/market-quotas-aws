@@ -1,11 +1,11 @@
 // Relatórios diário e mensal. O CDB fica fora por enquanto.
-import { brl, dateBr, dateTimeBr, monthBr, quantity, signedBrl, signedPercent } from './format.ts';
+import { brl, dateBr, monthBr, quantity, signedBrl, signedPercent, timeBr, weekdayBr } from './format.ts';
 import type { Contribution, Point, ReportType, Store } from './store.ts';
 import { addDays, localTime, monthBounds, previousMonth, startOfLocalDay } from './time.ts';
 
 const ASSETS = [
-  { asset: 'USD', title: '💵 Dólar' },
-  { asset: 'BTC', title: '₿ Bitcoin' },
+  { asset: 'USD', title: '💵 DÓLAR', name: 'Dólar' },
+  { asset: 'BTC', title: '₿ BITCOIN', name: 'Bitcoin' },
 ] as const;
 
 /** Se o envio das 23:30 falhar, o relatório do dia ainda pode sair até esta hora do dia seguinte. */
@@ -52,78 +52,77 @@ export function totals(contributions: Contribution[]) {
   };
 }
 
-function positionLines(
+export function resultLine(value: number, paid: number): string {
+  const result = value - paid;
+  if (Math.abs(result) < 0.005) return '• Resultado: R$ 0,00 (0,0%)';
+  const [label, icon] = result > 0 ? ['Lucro', '✅'] : ['Prejuízo', '🔻'];
+  return `• ${label}: ${signedBrl(result)} (${signedPercent((result / paid) * 100)}) ${icon}`;
+}
+
+function wallet(
   asset: 'USD' | 'BTC',
-  label: string,
+  name: string,
+  valueLabel: string,
   contributions: Contribution[],
-  lastPrice: number | null,
+  price: number | null,
 ): string[] {
-  if (contributions.length === 0) return [`${label}: sem dados (sem aportes)`];
+  if (contributions.length === 0) return [`• Você ainda não tem ${name}`];
   const position = totals(contributions);
-  const held = `Quantidade: ${quantity(asset, position.quantity)} · Total pago: ${brl(position.paid)}`;
-  if (lastPrice === null) return [held, `${label}: sem dados (sem cotações)`];
-  const balance = position.quantity * lastPrice;
-  const result = balance - position.paid;
-  return [
-    held,
-    `${label}: ${brl(balance)}`,
-    `Resultado: ${signedBrl(result)} (${signedPercent((result / position.paid) * 100)})`,
-  ];
+  const held = [`• Você tem: ${quantity(asset, position.quantity)}`, `• Você pagou: ${brl(position.paid)}`];
+  if (price === null) return [...held, `• ${valueLabel}: sem dados`];
+  const value = position.quantity * price;
+  return [...held, `• ${valueLabel}: ${brl(value)}`, resultLine(value, position.paid)];
 }
 
 /**
  * lastKnown: só para o dólar em dia sem cotação (fim de semana ou feriado).
- * Saldo e resultado usam essa última cotação conhecida.
+ * A carteira usa essa última cotação conhecida.
  */
 export function dailySection(
   asset: 'USD' | 'BTC',
+  name: string,
   quotes: Point[],
   contributions: Contribution[],
   lastKnown: Point | null = null,
 ): string[] {
   const stats = quoteStats(quotes);
-  let market = ['Cotações do dia: sem dados'];
+  let market = ['Cotação de hoje: sem dados'];
   if (stats) {
     market = [
-      `Média: ${brl(stats.average)}`,
-      `Mínima: ${brl(stats.min)} · Máxima: ${brl(stats.max)}`,
-      `Última: ${brl(stats.last.price)} (${dateTimeBr(stats.last.quoted_at)})`,
+      `Cotação agora: ${brl(stats.last.price)} (às ${timeBr(stats.last.quoted_at)})`,
+      `Hoje variou de ${brl(stats.min)} a ${brl(stats.max)} · média ${brl(stats.average)}`,
     ];
   } else if (lastKnown) {
-    market = [
-      'Média, mínima e máxima: sem negociação hoje',
-      `mercado fechado — última cotação de ${dateTimeBr(lastKnown.quoted_at)}: ${brl(lastKnown.price)}`,
-    ];
+    market = [`Mercado fechado hoje · última cotação ${brl(lastKnown.price)} (${weekdayBr(lastKnown.quoted_at)})`];
   }
   const price = stats?.last.price ?? lastKnown?.price ?? null;
-  return [...market, ...positionLines(asset, 'Saldo', contributions, price)];
+  return [...market, '', 'Sua carteira', ...wallet(asset, name, 'Vale hoje', contributions, price)];
 }
 
 export function monthlySection(
   asset: 'USD' | 'BTC',
+  name: string,
   month: string,
   quotes: Point[],
   contributions: Contribution[],
 ): string[] {
   const stats = quoteStats(quotes);
   const market = stats
-    ? [
-        `Média: ${brl(stats.average)}`,
-        `Faixa: ${brl(stats.min)} a ${brl(stats.max)}`,
-        `Fechamento: ${brl(stats.last.price)} (${dateTimeBr(stats.last.quoted_at)})`,
-      ]
-    : ['Cotações do mês: sem dados'];
+    ? `No mês variou de ${brl(stats.min)} a ${brl(stats.max)} · média ${brl(stats.average)}`
+    : 'No mês: sem dados de cotação';
   const inMonth = contributions.filter((c) => c.date.startsWith(month));
   const added = totals(inMonth);
-  const deposits =
+  const average = added.averagePrice === null ? '' : `, média de ${brl(added.averagePrice)}`;
+  const bought =
     inMonth.length === 0
-      ? 'Aportes no mês: sem dados'
-      : `Aportes no mês: ${brl(added.paid)}` +
-        (added.averagePrice === null ? '' : ` · preço médio ${brl(added.averagePrice)}`);
+      ? 'Você não comprou neste mês'
+      : `Você comprou: ${brl(added.paid)} (${quantity(asset, added.quantity)}${average})`;
   return [
-    ...market,
-    deposits,
-    ...positionLines(asset, 'Saldo no fechamento', contributions, stats?.last.price ?? null),
+    market,
+    bought,
+    '',
+    'Sua carteira no fim do mês',
+    ...wallet(asset, name, 'Valia', contributions, stats?.last.price ?? null),
   ];
 }
 
@@ -141,19 +140,19 @@ export async function buildReport(report: Report, store: Store, userId: string):
   ]);
 
   const header = monthly
-    ? `🗓️ Relatório mensal — ${monthBr(month)}`
-    : `📊 Relatório diário — ${dateBr(report.period)}`;
+    ? `📅 Fechamento de ${monthBr(month)}`
+    : `📊 Resumo do dia — ${dateBr(report.period)}`;
   const sections = await Promise.all(
-    ASSETS.map(async ({ asset, title }, index) => {
+    ASSETS.map(async ({ asset, title, name }, index) => {
       const own = (contributions as Contribution[]).filter((c) => c.asset === asset);
       const points = quotes[index] as Point[];
-      if (monthly) return [title, ...monthlySection(asset, month, points, own)].join('\n');
+      if (monthly) return [title, ...monthlySection(asset, name, month, points, own)].join('\n');
       // O bitcoin negocia todos os dias: sem cotação, é "sem dados" mesmo.
       const lastKnown =
         asset === 'USD' && points.length === 0
           ? await store.lastQuoteBefore(asset, to.toISOString())
           : null;
-      return [title, ...dailySection(asset, points, own, lastKnown)].join('\n');
+      return [title, ...dailySection(asset, name, points, own, lastKnown)].join('\n');
     }),
   );
   return [header, ...sections].join('\n\n');

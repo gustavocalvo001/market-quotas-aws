@@ -18,21 +18,16 @@ export interface Contribution {
 }
 
 export type ReportType = 'daily' | 'monthly';
-export type AlertRule = 'changePct24h';
 
 export interface Store {
   /** Última cotação com quoted_at anterior ao informado. */
   lastQuoteBefore(asset: Asset, before: string): Promise<Point | null>;
-  /** Última cotação com quoted_at até o instante informado (inclusive). */
-  lastQuoteUntil(asset: Asset, until: string): Promise<Point | null>;
-  /** Primeira cotação depois de `after` e antes de `before`. */
-  firstQuoteBetween(asset: Asset, after: string, before: string): Promise<Point | null>;
+  /** Alertas ativos do usuário, como estão na tabela price_alerts. */
+  activeAlerts(userId: string): Promise<Array<Record<string, unknown>>>;
   /** Cotações em [from, to). */
   quotesInRange(asset: Asset, from: Date, to: Date): Promise<Point[]>;
   /** Aportes de USD e BTC do usuário com data até `date`. */
   contributionsUntil(userId: string, date: string): Promise<Contribution[]>;
-  alertSentSince(asset: Asset, rule: AlertRule, since: Date): Promise<boolean>;
-  logAlert(asset: Asset, rule: AlertRule): Promise<void>;
   reportSent(type: ReportType, period: string): Promise<boolean>;
   logReport(type: ReportType, period: string): Promise<void>;
 }
@@ -65,21 +60,18 @@ export function createStore(config: Config): Store {
     quoted_at: String(row.quoted_at),
   });
 
-  const one = async (query: string): Promise<Point | null> => {
-    const [row] = await get(`market_quotes?select=price,quoted_at&${query}&limit=1`);
-    return row ? toPoint(row) : null;
-  };
-
-  const iso = (value: string) => new Date(value).toISOString();
-
   return {
-    lastQuoteBefore: (asset, before) =>
+    lastQuoteBefore: async (asset, before) => {
       // before vem do próprio registro, com precisão de milissegundos.
-      one(`asset=eq.${asset}&quoted_at=lt.${iso(before)}&order=quoted_at.desc`),
-    lastQuoteUntil: (asset, until) =>
-      one(`asset=eq.${asset}&quoted_at=lte.${iso(until)}&order=quoted_at.desc`),
-    firstQuoteBetween: (asset, after, before) =>
-      one(`asset=eq.${asset}&quoted_at=gt.${iso(after)}&quoted_at=lt.${iso(before)}&order=quoted_at.asc`),
+      const [row] = await get(
+        `market_quotes?select=price,quoted_at&asset=eq.${asset}` +
+          `&quoted_at=lt.${new Date(before).toISOString()}&order=quoted_at.desc&limit=1`,
+      );
+      return row ? toPoint(row) : null;
+    },
+
+    activeAlerts: (userId) =>
+      get(`price_alerts?select=asset,direction,target_price&user_id=eq.${userId}&active=is.true`),
 
     quotesInRange: async (asset, from, to) =>
       (
@@ -102,11 +94,6 @@ export function createStore(config: Config): Store {
         quantity: Number(row.quantity),
         fees: Number(row.fees),
       })),
-
-    alertSentSince: async (asset, rule, since) =>
-      (await get(`alert_log?select=id&asset=eq.${asset}&rule=eq.${rule}&sent_at=gt.${since.toISOString()}&limit=1`))
-        .length > 0,
-    logAlert: (asset, rule) => insert('alert_log', { asset, rule }),
 
     reportSent: async (type, period) =>
       (await get(`report_log?select=id&report_type=eq.${type}&period=eq.${period}&limit=1`)).length > 0,

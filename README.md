@@ -61,57 +61,50 @@ Depois de gravar as cotações, a mesma Lambda envia mensagens pelo Telegram. Fa
 
 ### Alertas
 
-As regras ficam no parâmetro `/market-quotes/alert-rules`, para USD, BTC e USDT, e são lidas a cada execução:
+Vêm da tabela `public.price_alerts` do Supabase, configurada pelo app. A cada execução com cotação nova de dólar ou bitcoin, a Lambda lê os alertas com `user_id` igual ao `report-user-id` e `active = true`:
 
-```json
-{"USD":{"below":5.40,"above":6.00},"BTC":{"changePct24h":5}}
-```
-
-| Regra | Quando dispara |
+| Coluna | Valores |
 |---|---|
-| `below` / `above` | só na travessia: a cotação anterior estava fora do limite e a nova está dentro |
-| `changePct24h` | variação, para cima ou para baixo, de pelo menos X% em 24h; no máximo 1 alerta por ativo a cada 6h (`alert_log`) |
+| `asset` | `USD` ou `BTC` |
+| `direction` | `below` ou `above` |
+| `target_price` | preço-alvo em R$ |
 
+- Dispara só na **travessia**, e o preço igual ao alvo conta como atingido: `below` exige anterior > alvo e nova <= alvo; `above` exige anterior < alvo e nova >= alvo. Um alerta criado com o preço já no alvo ou além dele só dispara depois que o preço sair e cruzar de novo.
 - Só cotações recém-gravadas são avaliadas: uma duplicata ignorada não repete alerta.
-- A referência de 24h é a cotação mais próxima desse ponto. Quando há lacuna (dólar no fim de semana), vale a última anterior, com limite de 72h.
-- Se o envio de um alerta de travessia falhar, ele se perde. O de variação é tentado de novo na execução seguinte.
-- Sem o parâmetro, ou com JSON inválido, a coleta segue sem alertas.
+- Se o envio falhar, aquele alerta se perde.
+- Se a tabela não puder ser lida, a coleta segue sem alertas e o erro conta no alarme de notificações.
 
-Exemplo: `💵 Dólar caiu abaixo de R$ 5,40 — agora R$ 5,38 (−1,2% em 24h)`
+Mensagens:
+
+```text
+💵 Hora de comprar dólar! Chegou a R$ 5,55 — agora R$ 5,54
+₿ Hora de comprar Bitcoin! Chegou a R$ 250.000,00 — agora R$ 249.800,00
+📈 Dólar subiu acima de R$ 6,00 — agora R$ 6,02
+```
 
 ### Relatórios (horário de São Paulo)
 
-| Relatório | Quando | Conteúdo, para USD e BTC |
+| Relatório | Quando | Conteúdo, para dólar e bitcoin |
 |---|---|---|
-| Diário | primeira execução a partir das 23:30 | média, mínima, máxima e última cotação do dia; quantidade, total pago, saldo e resultado |
-| Mensal | primeira execução do dia 1º a partir das 08:00 | média, faixa e fechamento do mês anterior; aportes do mês e preço médio; saldo no fechamento e resultado |
+| Diário (`📊 Resumo do dia`) | primeira execução a partir das 23:30 | cotação atual, faixa e média do dia; carteira: quantidade, total pago, valor e lucro ou prejuízo |
+| Mensal (`📅 Fechamento`) | primeira execução do dia 1º a partir das 08:00 | faixa e média do mês anterior; compras do mês; carteira no fim do mês |
 
-- Saldo = quantidade acumulada × última cotação do período. Resultado = saldo − total pago (`amount_brl`). O preço médio segue a fórmula do app: (pago − taxas) / quantidade.
-- No diário, se o dólar não teve cotação no dia (fim de semana ou feriado), média, mínima e máxima aparecem como "sem negociação hoje", e saldo e resultado usam a última cotação conhecida, indicada como "mercado fechado — última cotação de DD/MM às HH:MM". Não há calendário de feriados: um dia inteiro de falha na fonte teria a mesma mensagem.
-- Nos demais casos sem cotações no período, ou sem aportes, a mensagem indica "sem dados". O CDB fica fora por enquanto.
+- Valor da carteira = quantidade acumulada × última cotação do período. Lucro ou prejuízo = valor − total pago (`amount_brl`). A média das compras segue a fórmula do app: (pago − taxas) / quantidade.
+- No diário, se o dólar não teve cotação no dia (fim de semana ou feriado), aparece "Mercado fechado hoje · última cotação R$ X (dia, DD/MM)", e a carteira usa essa cotação. Não há calendário de feriados: um dia inteiro de falha na fonte teria a mesma mensagem.
+- Sem aportes: "Você ainda não tem Dólar" ou "Bitcoin". Sem compras no mês: "Você não comprou neste mês". O CDB fica fora por enquanto.
 - Envio único, controlado pela tabela `report_log`, gravada só depois do envio. Se o diário falhar, há nova tentativa a cada execução até as 06:00 do dia seguinte; o mensal, até o fim do dia 1º.
 
 ### Configuração
 
-1. Rode [supabase/alerts-reports.sql](supabase/alerts-reports.sql) no SQL Editor. Ele requer a tabela `investment_contributions` do app.
-2. Crie os parâmetros no SSM:
+1. Rode [supabase/alerts-reports.sql](supabase/alerts-reports.sql) no SQL Editor. Ele requer a tabela `investment_contributions` do app. A tabela `alert_log`, criada por ele, não é mais usada.
+2. A tabela `price_alerts` é criada pelo app, não por este projeto. A `service_role` precisa de `select` nela.
+3. Crie os parâmetros no SSM:
 
 | Parâmetro | Tipo | Conteúdo |
 |---|---|---|
 | `/market-quotes/telegram-bot-token` | SecureString | token do bot |
 | `/market-quotes/telegram-chat-id` | SecureString | chat que recebe as mensagens |
-| `/market-quotes/report-user-id` | String | `user_id` do Supabase cujos aportes entram nos relatórios |
-| `/market-quotes/alert-rules` | String | JSON das regras |
-
-O JSON vai por arquivo, porque o PowerShell pode remover as aspas de um argumento:
-
-```powershell
-'{"USD":{"below":5.40,"above":6.00},"BTC":{"changePct24h":5}}' | Set-Content -Encoding ascii alert-rules.json
-aws ssm put-parameter --region us-east-2 --name "/market-quotes/alert-rules" --type String --value file://alert-rules.json --tags Key=Project,Value=market-quotes Key=Owner,Value=gustavo
-Remove-Item alert-rules.json
-```
-
-Para alterar depois, use `--overwrite` no lugar de `--tags`.
+| `/market-quotes/report-user-id` | String | `user_id` do Supabase usado nos alertas e relatórios |
 
 ### Teste
 
@@ -139,7 +132,7 @@ Cerca de 1.460 execuções por mês.
 |---|---|---|---|
 | Lambda | ~1,5 mil requisições, até ~22 mil GB-s no pior caso (256 MB, 60 s) | 1 milhão e 400 mil GB-s | US$ 0 |
 | EventBridge Scheduler | ~1,5 mil invocações | 14 milhões | US$ 0 |
-| SSM Parameter Store | 7 parâmetros Standard | sem cobrança no uso padrão | US$ 0 |
+| SSM Parameter Store | 6 parâmetros Standard | sem cobrança no uso padrão | US$ 0 |
 | KMS | até ~7,5 mil chamadas | 20 mil | US$ 0 |
 | CloudWatch Logs e alarmes | poucos MB, 2 alarmes, 1 métrica personalizada | 5 GB, 10 alarmes, 10 métricas | US$ 0 |
 | SNS (e-mail) | poucos envios | 1.000 | US$ 0 |
@@ -213,7 +206,7 @@ No SQL Editor: `select * from public.latest_quotes;`
 - **Serverless:** uma tarefa de poucos segundos a cada 30 minutos não justifica um servidor ligado. Não há máquina para atualizar e o uso cabe nas franquias gratuitas.
 - **SSM Parameter Store em vez de Secrets Manager:** parâmetros Standard com `SecureString` criptografam o segredo sem o custo mensal por segredo do Secrets Manager. Não há necessidade de rotação automática aqui. A leitura fica em cache enquanto o ambiente da Lambda vive.
 - **Segredo fora do Terraform:** o state guarda valores em texto puro. O Terraform conhece só os nomes dos parâmetros.
-- **Mínimo privilégio:** a Lambda escreve apenas no próprio log group e lê apenas os sete parâmetros do projeto, listados um a um. O Scheduler só pode invocar esta função.
+- **Mínimo privilégio:** a Lambda escreve apenas no próprio log group e lê apenas os seis parâmetros do projeto, listados um a um. O Scheduler só pode invocar esta função.
 - **Endpoint da Binance:** `data-api.binance.vision` é o endereço só de dados públicos de mercado. A escolha da região está explicada em [Por que `us-east-2`](#por-que-us-east-2).
 - **Segurança no banco:** o RLS libera leitura para usuários autenticados e não há policy de insert. A view usa `security_invoker` para respeitar o RLS. A chave secreta ignora o RLS e fica somente no SSM.
 - **Sem dependências no pacote:** `fetch` nativo; o AWS SDK v3 vem do runtime. O esbuild gera um único arquivo.

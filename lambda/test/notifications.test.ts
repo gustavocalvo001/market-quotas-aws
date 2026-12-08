@@ -1,27 +1,32 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { crossed, crossingMessage, parseAlertRules, pickReference, runAlerts } from '../src/notifications/alerts.ts';
-import { brl, quantity, signedBrl, signedPercent } from '../src/notifications/format.ts';
-import { buildReport, dueReports, totals } from '../src/notifications/reports.ts';
+import { alertMessage, crossed, parsePriceAlerts } from '../src/notifications/alerts.ts';
+import { brl, quantity, signedBrl, signedPercent, weekdayBr } from '../src/notifications/format.ts';
+import { buildReport, dueReports, resultLine, totals } from '../src/notifications/reports.ts';
 import { forcedReport, parseCommand, runCommand, runNotifications, withDeadline, type Dependencies } from '../src/notifications/run.ts';
 import { createStore, type Store } from '../src/notifications/store.ts';
 import { sendTelegram } from '../src/notifications/telegram.ts';
 import { monthBounds } from '../src/notifications/time.ts';
 import type { Quote } from '../src/types.ts';
 
-const usd = (price: number): Quote => ({ asset: 'USD', price, source: 'teste', quoted_at: '2026-12-08T15:00:00.000Z' });
+const USER = '00000000-0000-0000-0000-000000000000';
+const quote = (asset: 'USD' | 'BTC' | 'CDI', price: number): Quote => ({
+  asset,
+  price,
+  source: 'teste',
+  quoted_at: '2026-12-08T15:00:00.000Z',
+});
+const usd = (price: number) => quote('USD', price);
 const point = (price: number, quoted_at = '2026-12-07T15:00:00.000Z') => ({ price, quoted_at });
+const row = (asset: string, direction: string, target_price: unknown) => ({ asset, direction, target_price });
 const now = new Date('2026-12-08T15:00:00Z');
 
 function fakeStore(overrides: Partial<Store> = {}): Store {
   return {
     lastQuoteBefore: async () => null,
-    lastQuoteUntil: async () => null,
-    firstQuoteBetween: async () => null,
+    activeAlerts: async () => [],
     quotesInRange: async () => [],
     contributionsUntil: async () => [],
-    alertSentSince: async () => false,
-    logAlert: async () => {},
     reportSent: async () => false,
     logReport: async () => {},
     ...overrides,
@@ -33,8 +38,7 @@ function fakeDeps(store: Store, overrides: Partial<Dependencies> = {}) {
   const deps: Dependencies = {
     store: async () => store,
     send: async (text) => void sent.push(text),
-    readAlertRules: async () => '{"USD":{"below":5.4}}',
-    readReportUserId: async () => '00000000-0000-0000-0000-000000000000',
+    readReportUserId: async () => USER,
     ...overrides,
   };
   return { deps, sent };
@@ -50,15 +54,41 @@ describe('formatação pt-BR', () => {
     assert.equal(quantity('BTC', 0.123456789), '0,12345679 BTC');
     assert.equal(quantity('USD', 1000), 'US$ 1.000,00');
   });
+
+  it('abrevia o dia da semana no horário de São Paulo', () => {
+    assert.equal(weekdayBr('2026-12-04T22:07:09Z'), 'sex, 04/12');
+    assert.equal(weekdayBr('2026-12-05T02:00:00Z'), 'sex, 04/12');
+    assert.equal(weekdayBr('2026-12-05T15:00:00Z'), 'sáb, 05/12');
+    assert.equal(weekdayBr('2026-12-06T15:00:00Z'), 'dom, 06/12');
+  });
+
+  it('descreve lucro, prejuízo e resultado zero', () => {
+    assert.equal(resultLine(201.78, 200), '• Lucro: +R$ 1,78 (+0,9%) ✅');
+    assert.equal(resultLine(196.8, 200), '• Prejuízo: −R$ 3,20 (−1,6%) 🔻');
+    assert.equal(resultLine(200, 200), '• Resultado: R$ 0,00 (0,0%)');
+    assert.equal(resultLine(199.996, 200), '• Resultado: R$ 0,00 (0,0%)');
+  });
 });
 
 describe('alertas', () => {
-  it('monta a mensagem do exemplo', () => {
+  it('usa os textos definidos', () => {
     assert.equal(
-      crossingMessage('USD', 'below', 5.4, 5.38, -1.2),
-      '💵 Dólar caiu abaixo de R$ 5,40 — agora R$ 5,38 (−1,2% em 24h)',
+      alertMessage({ asset: 'USD', direction: 'below', target: 5.55 }, 5.54),
+      '💵 Hora de comprar dólar! Chegou a R$ 5,55 — agora R$ 5,54',
     );
-    assert.match(crossingMessage('USD', 'below', 5.4, 5.3991, null), /agora R\$ 5,3991$/);
+    assert.equal(
+      alertMessage({ asset: 'BTC', direction: 'below', target: 250000 }, 249800),
+      '₿ Hora de comprar Bitcoin! Chegou a R$ 250.000,00 — agora R$ 249.800,00',
+    );
+    assert.equal(
+      alertMessage({ asset: 'USD', direction: 'above', target: 6 }, 6.02),
+      '📈 Dólar subiu acima de R$ 6,00 — agora R$ 6,02',
+    );
+    assert.equal(
+      alertMessage({ asset: 'BTC', direction: 'above', target: 300000 }, 300500),
+      '📈 Bitcoin subiu acima de R$ 300.000,00 — agora R$ 300.500,00',
+    );
+    assert.match(alertMessage({ asset: 'USD', direction: 'below', target: 5.55 }, 5.5497), /agora R\$ 5,5497$/);
   });
 
   it('dispara só na travessia do limite', () => {
@@ -68,70 +98,92 @@ describe('alertas', () => {
     assert.equal(crossed('above', 6.01, 6.02, 6), false);
   });
 
-  it('envia na travessia e não repete na execução seguinte', async () => {
+  it('dispara quando o preço fica igual ao alvo, sem repetir depois', () => {
+    assert.equal(crossed('below', 5.41, 5.4, 5.4), true);
+    assert.equal(crossed('above', 5.99, 6, 6), true);
+    // A cotação anterior já era o alvo: o aviso já saiu.
+    assert.equal(crossed('below', 5.4, 5.4, 5.4), false);
+    assert.equal(crossed('below', 5.4, 5.39, 5.4), false);
+    assert.equal(crossed('above', 6, 6, 6), false);
+    assert.equal(crossed('above', 6, 6.01, 6), false);
+    assert.equal(
+      alertMessage({ asset: 'USD', direction: 'below', target: 5.55 }, 5.55),
+      '💵 Hora de comprar dólar! Chegou a R$ 5,55 — agora R$ 5,55',
+    );
+  });
+
+  it('descarta linhas fora do formato', () => {
+    const { alerts, ignored } = parsePriceAlerts([
+      row('USD', 'below', '5.55'),
+      row('CDB', 'below', 1),
+      row('BTC', 'lado', 1),
+      row('BTC', 'above', 0),
+    ]);
+    assert.deepEqual(alerts, [{ asset: 'USD', direction: 'below', target: 5.55 }]);
+    assert.equal(ignored, 3);
+  });
+
+  it('lê os alertas do usuário e envia só na travessia', async () => {
+    const asked: string[] = [];
     for (const [previous, expected] of [[5.41, 1], [5.39, 0]] as const) {
-      const { deps, sent } = fakeDeps(fakeStore({ lastQuoteBefore: async () => point(previous) }));
+      const { deps, sent } = fakeDeps(
+        fakeStore({
+          lastQuoteBefore: async () => point(previous),
+          activeAlerts: async (userId) => {
+            asked.push(userId);
+            return [row('USD', 'below', 5.4)];
+          },
+        }),
+      );
       await runNotifications([usd(5.38)], now, deps);
       assert.equal(sent.length, expected);
     }
+    assert.deepEqual(asked, [USER, USER]);
   });
 
-  it('envia o cruzamento mesmo se a consulta de 24h falhar', async () => {
+  it('avalia vários alvos e uma falha de envio não impede os outros', async () => {
+    const sent: string[] = [];
+    const { deps } = fakeDeps(
+      fakeStore({
+        lastQuoteBefore: async () => point(5.6),
+        activeAlerts: async () => [row('USD', 'below', 5.55), row('USD', 'below', 5.5), row('BTC', 'below', 1)],
+      }),
+      {
+        send: async (text) => {
+          if (text.includes('5,55')) throw new Error('fora');
+          sent.push(text);
+        },
+      },
+    );
+    await runNotifications([usd(5.45)], now, deps);
+    assert.deepEqual(sent, ['💵 Hora de comprar dólar! Chegou a R$ 5,50 — agora R$ 5,45']);
+  });
+
+  it('não envia sem cotação anterior e não consulta sem dólar ou bitcoin novos', async () => {
+    let reads = 0;
     const { deps, sent } = fakeDeps(
       fakeStore({
-        lastQuoteBefore: async () => point(5.41),
-        lastQuoteUntil: async () => { throw new Error('fora'); },
+        activeAlerts: async () => {
+          reads += 1;
+          return [row('USD', 'below', 5.4)];
+        },
       }),
     );
     await runNotifications([usd(5.38)], now, deps);
-    assert.deepEqual(sent, ['💵 Dólar caiu abaixo de R$ 5,40 — agora R$ 5,38']);
-  });
-
-  it('não envia sem cotação anterior nem sem cotação nova', async () => {
-    const { deps, sent } = fakeDeps(fakeStore());
-    await runNotifications([usd(5.38)], now, deps);
+    await runNotifications([quote('CDI', 13.65)], now, deps);
     await runNotifications([], now, deps);
     assert.equal(sent.length, 0);
+    assert.equal(reads, 1);
   });
 
-  it('respeita o intervalo de 6h e grava só depois do envio', async () => {
-    const logged: string[] = [];
-    const base = { lastQuoteUntil: async () => point(5), logAlert: async () => void logged.push('ok') };
-    const rules = { USD: { changePct24h: 5 } };
-    const sent: string[] = [];
-    await runAlerts([usd(5.5)], rules, fakeStore({ ...base, alertSentSince: async () => true }), async (t) => void sent.push(t), now);
-    assert.equal(sent.length, 0);
-    await runAlerts([usd(5.5)], rules, fakeStore(base), async () => { throw new Error('fora'); }, now);
-    assert.equal(logged.length, 0);
-    await runAlerts([usd(5.5)], rules, fakeStore(base), async (t) => void sent.push(t), now);
-    assert.deepEqual(sent, ['💵 Dólar subiu 10,0% em 24h — agora R$ 5,50']);
-    assert.equal(logged.length, 1);
-  });
-
-  it('escolhe a referência de 24h', () => {
-    const target = new Date('2026-12-07T15:00:00Z');
-    const near = point(2, '2026-12-07T15:10:00Z');
-    const old = point(1, '2026-12-07T14:00:00Z');
-    assert.equal(pickReference(old, near, target), near);
-    const friday = point(3, '2026-12-04T22:00:00Z');
-    assert.equal(pickReference(friday, point(4, '2026-12-08T12:00:00Z'), target), friday);
-    assert.equal(pickReference(point(1, '2026-12-01T00:00:00Z'), null, target), null);
-  });
-
-  it('valida as regras', () => {
-    const { rules, problems } = parseAlertRules('﻿{"USD":{"below":5.4,"x":1},"CDB":{},"BTC":{"changePct24h":"5"}}');
-    assert.deepEqual(rules, { USD: { below: 5.4 }, BTC: {} });
-    assert.equal(problems.length, 3);
-    assert.throws(() => parseAlertRules('{USD:{below:5}}'));
-    assert.throws(() => parseAlertRules('[]'));
-  });
-
-  it('segue sem alertas com regras ausentes ou JSON inválido', async () => {
-    for (const readAlertRules of [async () => 'quebrado', async () => { throw new Error('ParameterNotFound'); }]) {
-      const { deps, sent } = fakeDeps(fakeStore(), { readAlertRules });
-      await runNotifications([usd(5.38)], now, deps);
-      assert.equal(sent.length, 0);
-    }
+  it('consulta só os alertas ativos do usuário', async (t) => {
+    const mock = t.mock.method(globalThis, 'fetch', async () => Response.json([]));
+    await createStore({ supabaseUrl: 'https://exemplo.test', supabaseKey: 'k' }).activeAlerts(USER);
+    const url = new URL(String(mock.mock.calls[0]!.arguments[0]));
+    assert.equal(url.pathname, '/rest/v1/price_alerts');
+    assert.equal(url.searchParams.get('select'), 'asset,direction,target_price');
+    assert.equal(url.searchParams.get('user_id'), `eq.${USER}`);
+    assert.equal(url.searchParams.get('active'), 'is.true');
   });
 });
 
@@ -170,60 +222,116 @@ describe('quando os relatórios saem (horário de São Paulo)', () => {
 });
 
 describe('conteúdo dos relatórios', () => {
-  const contributions = [
-    { asset: 'USD' as const, date: '2026-10-10', amount_brl: 500, quantity: 100, fees: 0 },
-    { asset: 'USD' as const, date: '2026-11-10', amount_brl: 560, quantity: 100, fees: 10 },
-  ];
-  const store = fakeStore({
-    contributionsUntil: async () => contributions,
-    quotesInRange: async (asset) =>
-      asset === 'USD' ? [point(5, '2026-11-05T12:00:00Z'), point(6, '2026-11-30T22:00:00Z')] : [],
+  const buy = (asset: 'USD' | 'BTC', date: string, amount_brl: number, units: number, fees = 0) => ({
+    asset,
+    date,
+    amount_brl,
+    quantity: units,
+    fees,
   });
 
-  it('calcula saldo e resultado no diário e indica sem dados', async () => {
-    const text = await buildReport({ type: 'daily', period: '2026-11-30' }, store, 'x');
-    assert.match(text, /Média: R\$ 5,50/);
-    assert.match(text, /Última: R\$ 6,00 \(30\/11 às 19:00\)/);
-    assert.match(text, /Saldo: R\$ 1\.200,00\nResultado: \+R\$ 140,00 \(\+13,2%\)/);
-    assert.match(text, /₿ Bitcoin\nCotações do dia: sem dados\nSaldo: sem dados \(sem aportes\)/);
+  it('monta o diário', async () => {
+    const store = fakeStore({
+      contributionsUntil: async () => [buy('USD', '2026-12-01', 200, 35.4)],
+      quotesInRange: async (asset) =>
+        asset === 'USD'
+          ? [point(5.7, '2026-12-06T22:01:00Z')]
+          : [
+              point(253984, '2026-12-06T04:00:00Z'),
+              point(277065, '2026-12-06T10:00:00Z'),
+              point(262385.08, '2026-12-06T15:00:00Z'),
+              point(276480, '2026-12-07T02:46:00Z'),
+            ],
+    });
+    assert.equal(
+      await buildReport({ type: 'daily', period: '2026-12-06' }, store, USER),
+      `📊 Resumo do dia — 06/12/2026
+
+💵 DÓLAR
+Cotação agora: R$ 5,70 (às 19:01)
+Hoje variou de R$ 5,70 a R$ 5,70 · média R$ 5,70
+
+Sua carteira
+• Você tem: US$ 35,40
+• Você pagou: R$ 200,00
+• Vale hoje: R$ 201,78
+• Lucro: +R$ 1,78 (+0,9%) ✅
+
+₿ BITCOIN
+Cotação agora: R$ 276.480,00 (às 23:46)
+Hoje variou de R$ 253.984,00 a R$ 277.065,00 · média R$ 267.478,52
+
+Sua carteira
+• Você ainda não tem Bitcoin`,
+    );
   });
 
   it('dólar sem cotação no dia usa a última conhecida', async () => {
     const asked: string[] = [];
     const closed = fakeStore({
-      contributionsUntil: async () => contributions,
+      contributionsUntil: async () => [buy('USD', '2026-12-01', 200, 35.4)],
       lastQuoteBefore: async (asset, before) => {
         asked.push(`${asset} ${before}`);
         return point(5.7, '2026-12-04T22:07:09Z');
       },
     });
-    const text = await buildReport({ type: 'daily', period: '2026-12-05' }, closed, 'x');
+    const text = await buildReport({ type: 'daily', period: '2026-12-05' }, closed, USER);
     assert.match(
       text,
-      /💵 Dólar\nMédia, mínima e máxima: sem negociação hoje\nmercado fechado — última cotação de 04\/12 às 19:07: R\$ 5,70\n/,
+      /💵 DÓLAR\nMercado fechado hoje · última cotação R\$ 5,70 \(sex, 04\/12\)\n\nSua carteira\n/,
     );
-    assert.match(text, /Saldo: R\$ 1\.140,00\nResultado: \+R\$ 80,00 \(\+7,5%\)/);
+    assert.match(text, /• Vale hoje: R\$ 201,78\n• Lucro: \+R\$ 1,78/);
     // O bitcoin não tem mercado fechado, e só entram cotações até o fim do dia do relatório.
-    assert.match(text, /₿ Bitcoin\nCotações do dia: sem dados/);
+    assert.match(text, /₿ BITCOIN\nCotação de hoje: sem dados/);
     assert.deepEqual(asked, ['USD 2026-12-06T03:00:00.000Z']);
   });
 
-  it('sem nenhuma cotação conhecida, o dólar fica sem dados', async () => {
-    const empty = fakeStore({ contributionsUntil: async () => contributions });
-    const text = await buildReport({ type: 'daily', period: '2026-12-05' }, empty, 'x');
-    assert.match(text, /💵 Dólar\nCotações do dia: sem dados\n.*\nSaldo: sem dados \(sem cotações\)/);
+  it('sem nenhuma cotação conhecida, mostra a carteira sem valor', async () => {
+    const empty = fakeStore({ contributionsUntil: async () => [buy('USD', '2026-12-01', 200, 35.4)] });
+    const text = await buildReport({ type: 'daily', period: '2026-12-05' }, empty, USER);
+    assert.match(text, /💵 DÓLAR\nCotação de hoje: sem dados\n/);
+    assert.match(text, /• Você pagou: R\$ 200,00\n• Vale hoje: sem dados\n\n₿/);
   });
 
-  it('calcula aportes do mês no mensal', async () => {
-    const text = await buildReport({ type: 'monthly', period: '2026-11-01' }, store, 'x');
-    assert.match(text, /Relatório mensal — novembro\/2026/);
-    assert.match(text, /Faixa: R\$ 5,00 a R\$ 6,00/);
-    assert.match(text, /Aportes no mês: R\$ 560,00 · preço médio R\$ 5,50/);
-    assert.match(text, /Saldo no fechamento: R\$ 1\.200,00/);
+  it('monta o mensal, com e sem compras no mês', async () => {
+    const store = fakeStore({
+      contributionsUntil: async () => [
+        buy('USD', '2026-10-10', 200, 35.4),
+        buy('BTC', '2026-10-10', 1000, 0.004),
+        buy('USD', '2026-11-10', 500, 89.93),
+      ],
+      quotesInRange: async (asset) =>
+        asset === 'USD' ? [point(5.53), point(5.57), point(5.55)] : [point(260000)],
+    });
+    assert.equal(
+      await buildReport({ type: 'monthly', period: '2026-11-01' }, store, USER),
+      `📅 Fechamento de novembro/2026
+
+💵 DÓLAR
+No mês variou de R$ 5,53 a R$ 5,57 · média R$ 5,55
+Você comprou: R$ 500,00 (US$ 89,93, média de R$ 5,56)
+
+Sua carteira no fim do mês
+• Você tem: US$ 125,33
+• Você pagou: R$ 700,00
+• Valia: R$ 695,58
+• Prejuízo: −R$ 4,42 (−0,6%) 🔻
+
+₿ BITCOIN
+No mês variou de R$ 260.000,00 a R$ 260.000,00 · média R$ 260.000,00
+Você não comprou neste mês
+
+Sua carteira no fim do mês
+• Você tem: 0,004 BTC
+• Você pagou: R$ 1.000,00
+• Valia: R$ 1.040,00
+• Lucro: +R$ 40,00 (+4,0%) ✅`,
+    );
   });
 
   it('soma como o app: preço médio sem as taxas', () => {
-    assert.deepEqual(totals(contributions), { paid: 1060, quantity: 200, averagePrice: 5.25 });
+    const list = [buy('USD', '2026-10-10', 500, 100), buy('USD', '2026-11-10', 560, 100, 10)];
+    assert.deepEqual(totals(list), { paid: 1060, quantity: 200, averagePrice: 5.25 });
   });
 });
 
@@ -269,19 +377,23 @@ describe('erros de notificação nos logs', () => {
     });
     const fail = async (): Promise<never> => { throw new Error('fora'); };
     const at = new Date('2026-12-05T23:46:00-03:00');
-    await runNotifications([usd(5.38)], at, fakeDeps(fakeStore({ lastQuoteBefore: fail })).deps);
-    await runNotifications([usd(5.38)], at, fakeDeps(fakeStore(), { readAlertRules: fail }).deps);
+    const broken = fakeStore({ lastQuoteBefore: fail, activeAlerts: async () => [row('USD', 'below', 5.4)] });
+    await runNotifications([usd(5.38)], at, fakeDeps(broken).deps);
+    // Falha ao ler a tabela: segue sem alertas, e o relatório do horário ainda sai.
+    const noTable = fakeDeps(fakeStore({ activeAlerts: fail }));
+    await runNotifications([usd(5.38)], at, noTable.deps);
     await runNotifications([], at, fakeDeps(fakeStore(), { send: fail }).deps);
     await runCommand({ testMessage: true }, at, fakeDeps(fakeStore(), { send: fail }).deps);
     await withDeadline(new Promise<void>(() => {}), 1);
     t.mock.restoreAll();
 
+    assert.equal(noTable.sent.length, 1);
     const errors = lines
       .map((line) => JSON.parse(line) as { level: string; scope?: string; message: string })
       .filter((entry) => entry.level === 'error');
     assert.deepEqual(
       [...new Set(errors.map((entry) => entry.message))].sort(),
-      ['alert_failed', 'alert_rules_unavailable', 'command_failed', 'notifications_timeout', 'report_failed'],
+      ['alert_failed', 'command_failed', 'notifications_timeout', 'price_alerts_unavailable', 'report_failed'],
     );
     assert.ok(errors.every((entry) => entry.scope === 'notifications'));
   });

@@ -12,7 +12,8 @@ create table public.report_log (
   constraint report_log_type_period_key unique (report_type, period)
 );
 
--- Alertas de variação já enviados (no máximo 1 por ativo a cada 6h).
+-- Sem uso desde que os alertas passaram a vir de price_alerts (tabela do app).
+-- Guardava os alertas de variação em 24h já enviados.
 create table public.alert_log (
   id      bigint generated always as identity primary key,
   asset   text        not null check (asset in ('USD','BTC','USDT')),

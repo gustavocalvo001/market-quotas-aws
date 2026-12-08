@@ -10,7 +10,6 @@ locals {
   telegram_token_param = "/market-quotes/telegram-bot-token"
   telegram_chat_param  = "/market-quotes/telegram-chat-id"
   report_user_param    = "/market-quotes/report-user-id"
-  alert_rules_param    = "/market-quotes/alert-rules"
 }
 
 data "aws_caller_identity" "current" {}
@@ -47,7 +46,6 @@ resource "aws_lambda_function" "collector" {
       TELEGRAM_TOKEN_PARAM   = local.telegram_token_param
       TELEGRAM_CHAT_PARAM    = local.telegram_chat_param
       REPORT_USER_PARAM      = local.report_user_param
-      ALERT_RULES_PARAM      = local.alert_rules_param
     }
   }
 

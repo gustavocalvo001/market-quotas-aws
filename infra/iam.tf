@@ -39,7 +39,6 @@ data "aws_iam_policy_document" "lambda" {
       "${local.ssm_arn_prefix}${local.telegram_token_param}",
       "${local.ssm_arn_prefix}${local.telegram_chat_param}",
       "${local.ssm_arn_prefix}${local.report_user_param}",
-      "${local.ssm_arn_prefix}${local.alert_rules_param}",
     ]
   }
 }

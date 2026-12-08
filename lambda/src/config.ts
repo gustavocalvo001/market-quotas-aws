@@ -75,9 +75,6 @@ export const getReportUserId = remember(async () => {
   return userId;
 });
 
-/** Sem cache: uma mudança nas regras vale já na próxima execução. */
-export const readAlertRules = (): Promise<string> => readByEnv('ALERT_RULES_PARAM');
-
 let cachedToken: Promise<string> | undefined;
 
 /**
